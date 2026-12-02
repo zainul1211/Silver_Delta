@@ -1,77 +1,43 @@
-import os, requests, time, hmac, hashlib, json
+import os
+import requests
+import yfinance as yf
+import hmac
+import hashlib
+import time
+import json
 
-# Secrets GitHub se aayenge, yaha number nahi likhna hai
-TOKEN = os.getenv("8871567794:AAF2ii9RQ0_pSy9S6y8qbFCC1u9Au_hjC18")
-CHAT_ID = os.getenv("8691824164")
-DELTA_KEY = os.getenv("1Ya3sJB9XOz8iT6aFIjRjml0kYmFpG")
-DELTA_SECRET = os.getenv("Bq73BAdsWYCR5PFBvmXeuh2ga3oKfwKiNn3QYUQwUhdz4CTTREsWlQX6N0HN")
-
-# Delta India ka link hai
-BASE_URL = "https://api.india.delta.exchange"
+TELEGRAM_TOKEN = os.getenv("8871567794:AAF2ii9RQ0_pSy9S6y8qbFCC1u9Au_hjC18") or os.getenv("BOT_TOKEN")
+TELEGRAM_CHAT_ID = os.getenv("8691824164") or os.getenv("CHAT_ID")
+DELTA_API_KEY = os.getenv("1Ya3sJB9XOz8iT6aFIjRjml0kYmFpG") or os.getenv("DELTA_KEY")
+DELTA_API_SECRET = os.getenv("Bq73BAdsWYCR5PFBvmXeuh2ga3oKfwKiNn3QYUQwUhdz4CTTREsWlQX6N0HN") or os.getenv("DELTA_SECRET")
 
 def send_telegram(msg):
-    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-    requests.post(url, data={"chat_id": CHAT_ID, "text": msg, "parse_mode": "Markdown"})
+    try:
+        url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+        requests.post(url, data={"chat_id": TELEGRAM_CHAT_ID, "text": msg})
+        print("Telegram bhej diya")
+    except Exception as e:
+        print(f"Telegram Error: {e}")
 
-def get_silver_price():
-    # Yahoo se Live Silver Price
-    url = "https://query1.finance.yahoo.com/v8/finance/chart/SI=F"
-    headers = {"User-Agent": "Mozilla/5.0"}
-    data = requests.get(url, headers=headers).json()
-    meta = data['chart']['result'][0]['meta']
-    price = meta['regularMarketPrice']
-    prev = meta['chartPreviousClose']
-    change = ((price - prev) / prev) * 100
-    return price, change
-
-def place_delta_order(side):
-    # Delta pe Order lagane ke liye
-    timestamp = str(int(time.time()))
-    path = "/v2/orders"
-    body = {
-        "product_id": 15845,  # SILVER/USD
-        "size": 1,
-        "side": side,
-        "order_type": "market_order"
-    }
-    payload = json.dumps(body, separators=(',', ':'))
-    signature_data = "POST" + timestamp + path + payload
-    signature = hmac.new(DELTA_SECRET.encode(), signature_data.encode(), hashlib.sha256).hexdigest()
-    headers = {
-        "api-key": DELTA_KEY,
-        "timestamp": timestamp,
-        "signature": signature,
-        "Content-Type": "application/json"
-    }
-    r = requests.post(BASE_URL + path, headers=headers, data=payload)
-    return r.json()
-
-# --- Main Kaam Yaha Se ---
 try:
-    price, change = get_silver_price()
+    ticker = yf.Ticker("SI=F")
+    hist = ticker.history(period="2d")
+    price = float(hist['Close'].iloc[-1])
+    prev = float(hist['Close'].iloc[-2])
+    change = ((price - prev) / prev) * 100
     print(f"Price: {price}, Change: {change}%")
+    send_telegram(f"Silver Price: {price}\nChange: {change}%")
 
-    if change > 0.5:
-        signal = "BUY"
-        side = "buy"
-    elif change < -0.5:
-        signal = "SELL"
-        side = "sell"
+    if not DELTA_API_KEY or not DELTA_API_SECRET:
+        print("Error: Delta Secret nahi mila. Secrets me naam DELTA_API_KEY / DELTA_API_SECRET hona chahiye")
     else:
-        signal = "HOLD"
-        side = None
-
-    msg = f"🥈 *SILVER SIGNAL*\n\nPrice: ${price:.2f}\nChange: {change:.2f}%\nSignal: {signal} 🟢" if signal != "HOLD" else f"🥈 *SILVER SIGNAL*\n\nPrice: ${price:.2f}\nChange: {change:.2f}%\nSignal: HOLD ⚪"
-    send_telegram(msg)
-    print("Telegram bhej diya")
-
-    if side:
-        result = place_delta_order(side)
-        print(f"Delta Result: {result}")
-        send_telegram(f"✅ Delta pe Order Try Kiya:\n`{result}`")
-    else:
-        print("HOLD hai, order nahi lagaya")
+        print("Delta Secret mil gaya, Order try kar raha hu...")
+        timestamp = str(int(time.time()))
+        body = json.dumps({"product_id": 27, "size": 1, "side": "buy", "order_type": "market_order"})
+        signature = hmac.new(DELTA_API_SECRET.encode(), (timestamp + "POST" + "/v2/orders" + body).encode(), hashlib.sha256).hexdigest()
+        headers = {"api-key": DELTA_API_KEY, "timestamp": timestamp, "signature": signature, "Content-Type": "application/json"}
+        r = requests.post("https://api.india.delta.exchange/v2/orders", headers=headers, data=body)
+        print(f"Delta Result: {r.text}")
 
 except Exception as e:
     print(f"Error: {e}")
-    send_telegram(f"❌ Bot me Error: {e}")
