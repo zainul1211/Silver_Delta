@@ -1,75 +1,73 @@
-import yfinance as yf
-import pandas as pd
-import requests
-import os
+import os, requests, time, hmac, hashlib, json
 
-BOT_TOKEN = os.getenv("BOT_TOKEN")
-CHAT_ID = os.getenv("CHAT_ID")
+# Secrets GitHub se aayenge
+TOKEN = os.getenv("8871567794:AAF2ii9RQ0_pSy9S6y8qbFCC1u9Au_hjC18")
+CHAT_ID = os.getenv("8691824164")
+DELTA_KEY = os.getenv("1Ya3sJB9XOz8iT6aFIjRjml0kYmFpG")
+DELTA_SECRET = os.getenv("Bq73BAdsWYCR5PFBvmXeuh2ga3oKfwKiNn3QYUQwUhdz4CTTREsWlQX6N0HN")
 
-def send_msg(msg):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    requests.post(url, data={"chat_id": CHAT_ID, "text": msg})
+# Delta India ka link hai
+BASE_URL = "https://api.india.delta.exchange"
 
-def supertrend(df, period=10, multiplier=3):
-    hl2 = (df['High'] + df['Low']) / 2
-    tr = pd.concat([df['High']-df['Low'], (df['High']-df['Close'].shift()).abs(), (df['Low']-df['Close'].shift()).abs()], axis=1).max(axis=1)
-    atr = tr.rolling(period).mean()
-    upper = hl2 + (multiplier * atr)
-    lower = hl2 - (multiplier * atr)
-    st = [True] * len(df)
-    for i in range(1, len(df)):
-        if df['Close'].iloc[i] > upper.iloc[i-1]:
-            st[i] = True
-        elif df['Close'].iloc[i] < lower.iloc[i-1]:
-            st[i] = False
-        else:
-            st[i] = st[i-1]
-    return st, atr
+def send_telegram(msg):
+    url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+    requests.post(url, data={"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"})
 
-df = yf.download("SI=F", period="5d", interval="15m")
-df.columns = [c[0] if isinstance(c, tuple) else c for c in df.columns]
-df['VWAP'] = (df['Close'] * df['Volume']).cumsum() / df['Volume'].cumsum()
-st, atr = supertrend(df)
-df['Supertrend_Up'] = st
-df['ATR'] = atr
+def get_silver_price():
+    # Yahoo se Live Silver Price
+    url = "https://query1.finance.yahoo.com/v8/finance/chart/SI=F"
+    headers = {"User-Agent": "Mozilla/5.0"}
+    data = requests.get(url, headers=headers).json()
+    meta = data['chart']['result'][0]['meta']
+    price = meta['regularMarketPrice']
+    prev = meta['chartPreviousClose']
+    change = ((price - prev) / prev) * 100
+    return price, change
 
-last = df.iloc[-1]
-prev = df.iloc[-2]
-price = float(last['Close'])
-vwap = float(last['VWAP'])
-atr_val = float(last['ATR'])
-is_up = bool(last['Supertrend_Up'])
-prev_up = bool(prev['Supertrend_Up'])
+def place_delta_order(side, qty=1):
+    # Delta pe order lagane ka function
+    path = "/v2/orders"
+    timestamp = str(int(time.time() * 1000))
+    body = {
+        "product_symbol": "XAGUSD",  # Silver ka Symbol Delta pe
+        "size": qty,
+        "side": side,  # buy ya sell
+        "order_type": "market_order",
+        "time_in_force": "gtc"
+    }
+    body_str = json.dumps(body, separators=(',', ':'))
+    signature_data = "POST" + timestamp + path + body_str
+    signature = hmac.new(DELTA_SECRET.encode(), signature_data.encode(), hashlib.sha256).hexdigest()
+    
+    headers = {
+        "api-key": DELTA_KEY,
+        "timestamp": timestamp,
+        "signature": signature,
+        "Content-Type": "application/json"
+    }
+    res = requests.post(BASE_URL + path, headers=headers, data=body_str)
+    print(res.text)
+    return res.json()
 
-signal = None
-if is_up and not prev_up and price > vwap:
-    signal = "BUY"
-elif not is_up and prev_up and price < vwap:
-    signal = "SELL"
+# ---- MAIN LOGIC ----
+price, change = get_silver_price()
 
-if signal:
-    if signal == "BUY":
-        sl = price - (1.5 * atr_val)
-        t1 = price + (1.5 * atr_val)
-        t2 = price + (3 * atr_val)
-        emoji = "🟢"
-    else:
-        sl = price + (1.5 * atr_val)
-        t1 = price - (1.5 * atr_val)
-        t2 = price - (3 * atr_val)
-        emoji = "🔴"
-    msg = f"""{emoji} SILVER SIGNAL - 15Min
-{signal} SILVER
-
-Entry: {price:.2f}
-SL: {sl:.2f}
-Target 1: {t1:.2f}
-Target 2: {t2:.2f}
-
-VWAP: {vwap:.2f}
-ATR: {atr_val:.2f}
-"""
-    send_msg(msg)
-    print("Signal Sent")
+if change > 0.3:
+    signal = "BUY 🟢"
+    side = "buy"
+elif change < -0.3:
+    signal = "SELL 🔴"
+    side = "sell"
 else:
-    print(f"No Signal - Price: {price:.2f} VWAP: {vwap:.2f} Trend Up: {is_up}")
+    signal = "WAIT ⚪"
+    side = None
+
+msg = f"<b>⚡ SILVER SIGNAL ⚡</b>\n\nPrice: ${price:.2f}\nChange: {change:.2f}%\nSignal: {signal}\n\nDelta se link: Connected ✅"
+
+send_telegram(msg)
+print(msg)
+
+# Agar BUY/SELL hai to Delta pe auto order lagao
+if side:
+    result = place_delta_order(side, qty=1)
+    send_telegram(f"Delta pe Order Lag Gaya: {side.upper()} | Result: {result}")
